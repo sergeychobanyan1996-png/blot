@@ -3,7 +3,7 @@
 
 import { randomBytes, randomInt } from 'node:crypto';
 import { type Card, type Strain, trumpOf } from '../src/engine/cards';
-import { teamOf4 } from '../src/engine/bazar';
+import { bazarOptions, teamOf4 } from '../src/engine/bazar';
 import type { Combo } from '../src/engine/combos';
 import type { Declarations } from '../src/engine/declare';
 import type { PlayedCard } from '../src/engine/tricks';
@@ -26,6 +26,9 @@ import { botBazar4, botPlay2, botPlay4, botTrump2 } from '../src/bots';
 import type { ClientMsg, RoomSettings, RoomView } from '../src/net/protocol';
 
 export const BOT_DELAY_MS = 650;
+/** Bazar: bots speak slower, and wait longer while a player could still say «Քուանշ» to the standing bid. */
+export const BAZAR_DELAY_MS = 1100;
+export const CONTRA_WINDOW_MS = 2600;
 export const TRICK_HOLD_MS = 1100;
 /** How long the table waits for everyone to close the deal result. */
 export const ACK_TIMEOUT_MS = 25_000;
@@ -239,12 +242,21 @@ export class Room {
     return d.turn;
   }
 
+  /** How long a bot waits before moving; in the bazar, long enough for a player to say «Քուանշ». */
+  private botDelay(): number {
+    const m = this.match;
+    if (!m || m.players !== 4 || m.deal.phase !== 'bazar') return BOT_DELAY_MS;
+    const b = m.deal.bazar;
+    const humanMayContra = this.seats.some((s, i) => !s.bot && s.connected && bazarOptions(b, i).contra);
+    return humanMayContra ? CONTRA_WINDOW_MS : BAZAR_DELAY_MS;
+  }
+
   /** When (epoch ms) a bot should move for which seat, or null if waiting for a connected human. */
   nextBot(): { seat: number; at: number } | null {
     const seat = this.actor();
     if (seat === null) return null;
     const s = this.seats[seat];
-    let at = this.lastChange + BOT_DELAY_MS + (this.trickJustDone ? TRICK_HOLD_MS : 0);
+    let at = this.lastChange + this.botDelay() + (this.trickJustDone ? TRICK_HOLD_MS : 0);
     if (this.waiting.size > 0) at = Math.max(at, this.waitingSince + ACK_TIMEOUT_MS);
     if (s.bot) return { seat, at };
     if (s.connected) return null;

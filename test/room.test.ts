@@ -114,7 +114,7 @@ describe('online room', () => {
     let deals = 0;
     for (let i = 0; i < 5000 && room.match!.winner === null; i++) {
       const before = room.match!.history.length;
-      tick(2000);
+      tick(3000);
       step(room, [0, 1], now());
       if (room.match!.history.length > before && room.match!.history.at(-1)!.bidder !== null) {
         deals++;

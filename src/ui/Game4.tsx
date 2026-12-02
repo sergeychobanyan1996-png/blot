@@ -24,7 +24,7 @@ import {
   TrickView,
   blotCall,
 } from './components';
-import { BOT_DELAY_MS, type Pacing, safely, useTablePacing } from './useTablePacing';
+import { BAZAR_DELAY_MS, BOT_DELAY_MS, CONTRA_WINDOW_MS, type Pacing, safely, useTablePacing } from './useTablePacing';
 
 const POS = ['bottom', 'left', 'top', 'right'];
 
@@ -328,7 +328,9 @@ export function Game4({
       };
     }
     if (!move) return undefined;
-    const id = setTimeout(() => setMatch(move!), BOT_DELAY_MS);
+    // In the bazar, leave time to say «Քուանշ» out of turn before the next bot speaks.
+    const delay = d.phase !== 'bazar' ? BOT_DELAY_MS : bazarOptions(d.bazar, HUMAN).contra ? CONTRA_WINDOW_MS : BAZAR_DELAY_MS;
+    const id = setTimeout(() => setMatch(move!), delay);
     return () => clearTimeout(id);
   }, [match, paused, level]);
 

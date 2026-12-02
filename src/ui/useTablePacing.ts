@@ -3,6 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 
 export const BOT_DELAY_MS = 650;
+/** Bazar: bots speak slower, and wait longer while a player could still say «Քուանշ» to the standing bid. */
+export const BAZAR_DELAY_MS = 1100;
+export const CONTRA_WINDOW_MS = 2600;
 export const TRICK_HOLD_MS = 1100;
 
 export interface Pacing<D> {
