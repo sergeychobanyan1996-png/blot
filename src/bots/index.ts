@@ -2,7 +2,7 @@
 // Levels 1–4 use fixed rules with a chance of a random (legal) move; levels 5–10 run Monte Carlo
 // playouts (see strong.ts) with more samples at each level.
 
-import { type Card, type Strain, makeDeck } from '../engine/cards';
+import { type Card, type Strain, type Suit, makeDeck } from '../engine/cards';
 import { without } from './knowledge';
 import { type BazarAction, type BazarState, MAX_LEVEL, bazarOptions, teamOf4 } from '../engine/bazar';
 import { type Deal4, legalCards4, partnerOf4 } from '../engine/deal4';
@@ -10,7 +10,7 @@ import { type Deal2, type TrumpAction, legalCards2, trumpOptions2 } from '../eng
 import { type Rng, mulberry32 } from '../engine/rng';
 import { defenseStrength, handStrength } from './evaluate';
 import { choosePlay } from './play';
-import { type Samples, strongBazar4, strongPlay2, strongPlay4, strongTrump2 } from './strong';
+import { type Samples, allowedJump, mayRaise, partnerSuit, strongBazar4, strongPlay2, strongPlay4, strongTrump2 } from './strong';
 
 export type BotLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 export const BOT_LEVELS: BotLevel[] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -76,6 +76,24 @@ export function botBazar4(
   level: BotLevel = 4,
   rng: Rng = randomRng(),
 ): BazarAction | null {
+  let action = chooseBazar4(b, seat, hand, level, rng);
+  // Every level keeps the jump convention: no higher than the hand's honours allow.
+  const lowest = bazarOptions(b, seat).minLevel;
+  if (action?.type === 'bid' && lowest !== null) {
+    const cap = lowest + allowedJump(hand, action.bid.strain);
+    if (action.bid.level > cap) action = { type: 'bid', bid: { ...action.bid, level: cap } };
+    // Capping must not repeat the standing bid (the last bidder may only change strain at its level).
+    const cur = b.current?.bid;
+    if (action.type === 'bid' && cur && action.bid.level === cur.level && action.bid.strain === cur.strain) action = { type: 'pass' };
+  }
+  // Every level keeps the raise convention: the partner's suit is raised only with its J or 9 (then A).
+  if (action?.type === 'bid' && partnerSuit(b, seat, action.bid.strain) && !mayRaise(b, seat, hand, action.bid.strain as Suit)) {
+    return { type: 'pass' };
+  }
+  return action;
+}
+
+function chooseBazar4(b: BazarState, seat: number, hand: readonly Card[], level: BotLevel, rng: Rng): BazarAction | null {
   if (blunders(level, rng)) return randomBazar(b, seat, rng);
   const mc = LEVELS[level].mc;
   if (mc) return strongBazar4(b, seat, hand, rng, mc.bid);

@@ -2,7 +2,7 @@
 // many times consistently with what is known, play the rest out, and pick the best average score.
 
 import { type Card, type Strain, type Suit, cardPoints as cardValue, makeDeck, rankStrength, sameCard, trumpOf } from '../engine/cards';
-import { type BazarAction, type BazarState, type Contract, type ContraLevel, MAX_LEVEL, bazarOptions, teamOf4 } from '../engine/bazar';
+import { type BazarAction, type BazarState, type Contract, type ContraLevel, MAX_LEVEL, MIN_LEVEL, bazarOptions, teamOf4 } from '../engine/bazar';
 import { BLOT_VALUE, compareCombos, resolveCombos } from '../engine/combos';
 import type { Declarations } from '../engine/declare';
 import { type Deal4, legalCards4, order4, partnerOf4 } from '../engine/deal4';
@@ -30,11 +30,12 @@ const mean = (xs: number[]): number => xs.reduce((s, x) => s + x, 0) / Math.max(
 const noVoids = (n: number) => Array.from({ length: n }, () => new Set<Suit>());
 
 /**
- * Small bonus per raw card point: when the deal's score comes out the same either way
- * (e.g. the contract is already lost), still prefer the play that collects more cards.
- * Kept small enough never to outweigh a real point of score.
+ * Weight of each raw card point next to the deal's score. The score is rounded to tens (and is
+ * all-or-nothing once a contract is decided), so on its own it cannot tell a ten given away from a
+ * seven: such moves looked "equal" and one was picked at random. Ten raw points count as one point
+ * of score, so cards are not thrown away for nothing, yet a real point of score still decides.
  */
-const CARD_POINT_TIEBREAK = 0.003;
+const CARD_POINT_TIEBREAK = 0.1;
 
 /**
  * Drawing trumps: the side that chose trump, on lead, holding the best trump still out while
@@ -119,6 +120,12 @@ export function strongPlay4(d: Deal4, seat: number, rng: Rng, samples: number, e
     const possible = pool.filter((c) => c.suit === suit && (c.rank === 'J' || c.rank === '9'));
     if (possible.length === 1 && !fixed[s].some((c) => sameCard(c, possible[0]))) fixed[s] = [...fixed[s], possible[0]];
   }
+  // Jump bids show trump honours: those cards are certainly with the bidder (if not played or ours).
+  for (const [s, cards] of jumpHonours(d.bazar)) {
+    if (s === seat) continue;
+    const add = cards.filter((c) => pool.some((p) => sameCard(p, c)) && !fixed.some((f) => f.some((x) => sameCard(x, c))));
+    if (fixed[s].length + add.length <= counts[s]) fixed[s] = [...fixed[s], ...add];
+  }
   const fitsBids = bidsAccept(d.bazar, seat);
   const accept = (hands: Card[][]) => fitsBids(hands.map((h, s) => [...h, ...playedBy[s]]));
 
@@ -147,16 +154,17 @@ export function strongPlay4(d: Deal4, seat: number, rng: Rng, samples: number, e
       totals[i] += diff4(contract, s, comboRaw, blotRaw, me) + CARD_POINT_TIEBREAK * (s.cardRaw[me] - s.cardRaw[1 - me]);
     });
   }
-  return keepPoints(legal, totals, samples, d.trick, seat, trump, strain, (s) => teamOf4(s) === teamOf4(seat), d.trick.length >= 2);
+  return keepPoints(legal, totals, samples, d.trick, seat, trump, strain, (s) => teamOf4(s) === teamOf4(seat));
 }
 
 /** Below this many points per deal on average, the cheaper card is preferred (see `keepPoints`). */
 const KEEP_MARGIN = 3;
 
 /**
- * A trick the other side surely takes (none of ours plays after us) gets no points it does not need:
- * if the chosen card does not win it, play the cheapest card that also does not, unless that is
- * clearly worse. This keeps sampling noise from throwing an ace or a ten under the other side's trick.
+ * While the other side is winning the trick, give it no points it does not need: if the chosen card
+ * does not win, play the cheapest card that also does not, unless that is clearly worse on average
+ * (e.g. the partner, still to play, surely takes it). This keeps sampling noise from throwing an ace
+ * or a ten under the other side's card.
  */
 function keepPoints(
   legal: readonly Card[],
@@ -167,10 +175,9 @@ function keepPoints(
   trump: Suit | null,
   strain: Strain,
   ours: (s: number) => boolean,
-  noneOfOursAfter: boolean,
 ): Card {
   const i = argmax([...totals]);
-  if (!trick.length || !noneOfOursAfter) return legal[i];
+  if (!trick.length) return legal[i];
   const wins = (c: Card) => winningIndex([...trick, { seat, card: c }], trump) === trick.length;
   if (ours(trick[winningIndex(trick, trump)].seat) || wins(legal[i])) return legal[i];
   const value = (c: Card) => cardValue(c, strain) + (c.suit === trump ? 1 : 0);
@@ -197,20 +204,26 @@ interface Layout {
 const RAISE_HONOURS = ['J', '9', 'A'];
 
 /**
+ * Whether `strain` is the partner's suit for `seat`: a suit the partner named before `seat` did
+ * (looking at the first `upTo` bazar moves). Bidding it is a raise, even over an opponent's bid.
+ */
+export function partnerSuit(b: BazarState, seat: number, strain: Strain, upTo = b.history.length): boolean {
+  if (strain === 'NT') return false;
+  const first = b.history
+    .slice(0, upTo)
+    .find((h) => (h.seat === seat || h.seat === (seat + 2) % 4) && h.action.type === 'bid' && h.action.bid.strain === strain);
+  return first?.seat === (seat + 2) % 4;
+}
+
+/**
  * Raises of the partner's trump suit, by seat: the suit and how many times. By convention the
  * first raise shows the J or the 9 of that suit, and each further raise one more of J, 9, A.
  */
 export function partnerRaises(b: BazarState): Map<number, { suit: Suit; count: number }> {
   const raised = new Map<number, { suit: Suit; count: number }>();
   b.history.forEach(({ seat, action }, i) => {
-    if (action.type !== 'bid' || action.bid.strain === 'NT') return;
-    const suit = action.bid.strain;
-    // A raise: the partner bid this suit earlier, and the bid rises over the partner's standing one.
-    // The partner named the suit first (the one who named it is not raising).
-    const first = b.history.slice(0, i).find((h) => (h.seat === seat || h.seat === (seat + 2) % 4) && h.action.type === 'bid' && h.action.bid.strain === suit);
-    const partnerBid = first?.seat === (seat + 2) % 4;
-    const before = [...b.history.slice(0, i)].reverse().find((h) => h.action.type === 'bid');
-    if (!partnerBid || before?.seat !== (seat + 2) % 4) return;
+    if (action.type !== 'bid' || !partnerSuit(b, seat, action.bid.strain, i)) return;
+    const suit = action.bid.strain as Suit;
     const prev = raised.get(seat);
     raised.set(seat, { suit, count: prev?.suit === suit ? prev.count + 1 : 1 });
   });
@@ -236,8 +249,54 @@ const holdsRaise = (hand: readonly Card[], suit: Suit, count: number): boolean =
   return held.some((c) => c.rank === 'J' || c.rank === '9') && held.length >= count;
 };
 
+/**
+ * Jump bids (RULES: bazar conventions). A bid above the lowest allowed level shows trump honours:
+ * one level higher (opening 9, or raising by 2) the J and the 9; two levels higher (opening 10, or
+ * raising by 3) the J, the 9 and the A. In Բոյ: 3 aces, then 4 aces. Larger jumps are not made.
+ */
+export function allowedJump(hand: readonly Card[], strain: Strain): number {
+  if (strain === 'NT') {
+    const aces = hand.filter((c) => c.rank === 'A').length;
+    return aces >= 4 ? 2 : aces >= 3 ? 1 : 0;
+  }
+  const has = (rank: string) => hand.some((c) => c.suit === strain && c.rank === rank);
+  if (!has('J') || !has('9')) return 0;
+  return has('A') ? 2 : 1;
+}
+
+/** Each bid's jump: how many levels above the lowest it could have been. */
+export function bidJumps(b: BazarState): { seat: number; strain: Strain; jump: number }[] {
+  const out: { seat: number; strain: Strain; jump: number }[] = [];
+  let standing: number | null = null;
+  for (const { seat, action } of b.history) {
+    if (action.type !== 'bid') continue;
+    const lowest = standing === null ? MIN_LEVEL : standing + 1;
+    out.push({ seat, strain: action.bid.strain, jump: Math.max(0, action.bid.level - lowest) });
+    standing = action.bid.level;
+  }
+  return out;
+}
+
+/** Cards a jump bid shows for certain: J, 9 (and A) of the suit, or all four aces in Բոյ. */
+export function jumpHonours(b: BazarState): Map<number, Card[]> {
+  const shown = new Map<number, Card[]>();
+  for (const { seat, strain, jump } of bidJumps(b)) {
+    if (jump < 1) continue;
+    const cards: Card[] =
+      strain === 'NT'
+        ? jump >= 2
+          ? (['S', 'H', 'D', 'C'] as Suit[]).map((suit) => ({ suit, rank: 'A' as const }))
+          : []
+        : (jump >= 2 ? ['J', '9', 'A'] : ['J', '9']).map((rank) => ({ suit: strain, rank }) as Card);
+    shown.set(seat, unique([...(shown.get(seat) ?? []), ...cards]));
+  }
+  return shown;
+}
+
 /** Opponents' and partner's bids say something about their hands: reject layouts that contradict them. */
 export function bidsAccept(b: BazarState, seat: number) {
+  const threeAces = bidJumps(b).filter((j) => j.seat !== seat && j.strain === 'NT' && j.jump === 1).map((j) => j.seat);
+  const honours = [...jumpHonours(b)].filter(([s]) => s !== seat);
   const best = new Map<number, { level: number; strain: Strain }>();
   for (const h of b.history) {
     if (h.seat !== seat && h.action.type === 'bid') best.set(h.seat, h.action.bid);
@@ -245,7 +304,9 @@ export function bidsAccept(b: BazarState, seat: number) {
   const raises = [...partnerRaises(b)].filter(([s]) => s !== seat);
   return (hands: Card[][]) =>
     [...best].every(([s, bid]) => raises.some(([r]) => r === s) || handStrength(hands[s], bid.strain) + 25 >= Math.min(bid.level, 16) * 10 - 20) &&
-    raises.every(([s, r]) => holdsRaise(hands[s], r.suit, r.count));
+    raises.every(([s, r]) => holdsRaise(hands[s], r.suit, r.count)) &&
+    honours.every(([s, cards]) => cards.every((c) => hands[s].some((h) => sameCard(h, c)))) &&
+    threeAces.every((s) => hands[s].filter((c) => c.rank === 'A').length >= 3);
 }
 
 function sampleLayouts(b: BazarState, seat: number, hand: readonly Card[], rng: Rng, n: number): Layout[] {
@@ -326,17 +387,16 @@ export function strongBazar4(b: BazarState, seat: number, hand: readonly Card[],
   }
   if (b.phase === 'lastBidderOption' || o.minLevel === null || o.mustKaput) return { type: 'pass' };
 
-  // Partner holds the bid in a suit: bidding that suit again is a raise, which by convention shows
-  // the J or 9 (then the other one, then the A), one level at a time.
-  const named = (suit: Strain) =>
-    b.history.find((h) => (h.seat === seat || h.seat === (seat + 2) % 4) && h.action.type === 'bid' && h.action.bid.strain === suit)?.seat;
-  const raiseSuit = cur && cur.seat === (seat + 2) % 4 && cur.bid.strain !== 'NT' && named(cur.bid.strain) !== seat ? cur.bid.strain : null;
-  const canRaise = raiseSuit !== null && mayRaise(b, seat, hand, raiseSuit);
+  // Bidding a suit the partner named is a raise (also over an opponent's bid), which by convention
+  // shows the J or 9 (then the other one, then the A), one level at a time.
+  const isRaise = (strain: Strain) => partnerSuit(b, seat, strain);
+  const raiseSuit = cur && cur.seat === (seat + 2) % 4 && isRaise(cur.bid.strain) ? cur.bid.strain : null;
   let best: { ev: number; level: number; strain: Strain } | null = null;
   for (const strain of STRAINS) {
-    if (strain === raiseSuit && !canRaise) continue;
+    if (isRaise(strain) && !mayRaise(b, seat, hand, strain as Suit)) continue;
     const outs = outcomes(layouts, b.dealer, strain, me);
-    const top = strain === raiseSuit ? o.minLevel : Math.min(MAX_LEVEL, o.minLevel + 12);
+    // Only the jumps the hand is allowed to make (J+9 → one level, J+9+A → two).
+    const top = Math.min(MAX_LEVEL, o.minLevel + allowedJump(hand, strain));
     for (let level = o.minLevel; level <= top; level++) {
       const ev = contractEV(outs, contractOf(seat, { level, strain, kaput: false }), me);
       if (!best || ev > best.ev) best = { ev, level, strain };
@@ -456,5 +516,5 @@ export function strongPlay2(d: Deal2, seat: number, rng: Rng, samples: number, e
       totals[i] += p[seat] - p[opp] + CARD_POINT_TIEBREAK * (s.cardRaw[seat] - s.cardRaw[opp]);
     });
   }
-  return keepPoints(legal, totals, samples, d.trick, seat, trumpOf(strain), strain, (s) => s === seat, true);
+  return keepPoints(legal, totals, samples, d.trick, seat, trumpOf(strain), strain, (s) => s === seat);
 }
