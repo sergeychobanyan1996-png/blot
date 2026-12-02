@@ -54,9 +54,44 @@ export function simStep(s: SimDeal, card: Card): void {
   s.turn = winner;
 }
 
-/** Plays the deal to the end with the heuristic policy for every seat. */
-export function playOut(s: SimDeal): void {
+export const cardsLeft = (s: SimDeal): number => s.hands.reduce((n, h) => n + h.length, 0);
+
+/** Once this few cards are left, `playOut` plays the rest perfectly for both sides. */
+export interface Endgame {
+  cards: number;
+  /** The side whose raw-point lead is maximised (the other side minimises it). */
+  side: number;
+}
+
+const lead = (s: SimDeal, side: number) => s.cardRaw[side] - s.cardRaw[1 - side];
+
+/** Double-dummy search (alpha-beta): returns the final state of the best line for both sides. */
+function search(s: SimDeal, side: number, alpha: number, beta: number): SimDeal {
+  if (s.tricksDone === 8) return s;
+  const maximise = s.sideOf(s.turn) === side;
+  let best: SimDeal | null = null;
+  let bestValue = maximise ? -Infinity : Infinity;
+  for (const card of simLegal(s)) {
+    const next = cloneSim(s);
+    simStep(next, card);
+    const end = search(next, side, alpha, beta);
+    const v = lead(end, side);
+    if (maximise ? v > bestValue : v < bestValue) [best, bestValue] = [end, v];
+    if (maximise) alpha = Math.max(alpha, v);
+    else beta = Math.min(beta, v);
+    if (alpha >= beta) break;
+  }
+  return best!;
+}
+
+/** Plays the deal to the end with the heuristic policy for every seat (exactly near the end, if asked). */
+export function playOut(s: SimDeal, endgame?: Endgame): void {
   while (s.tricksDone < 8) {
+    if (endgame && cardsLeft(s) <= endgame.cards) {
+      const end = search(cloneSim(s), endgame.side, -Infinity, Infinity);
+      Object.assign(s, end);
+      return;
+    }
     const legal = simLegal(s);
     const seat = s.turn;
     const card =

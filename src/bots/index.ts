@@ -31,9 +31,9 @@ const LEVELS: Record<BotLevel, LevelSpec> = {
   5: { noise: 0.12, mc: { play: 8, bid: 10, trump: 16 } },
   6: { noise: 0.06, mc: { play: 10, bid: 12, trump: 20 } },
   7: { noise: 0, mc: { play: 14, bid: 16, trump: 24 } },
-  8: { noise: 0, mc: { play: 24, bid: 24, trump: 40 } },
-  9: { noise: 0, mc: { play: 50, bid: 40, trump: 80 } },
-  10: { noise: 0, mc: { play: 100, bid: 70, trump: 140 } },
+  8: { noise: 0, mc: { play: 24, bid: 24, trump: 40, end4: 8, end2: 6 } },
+  9: { noise: 0, mc: { play: 50, bid: 40, trump: 80, end4: 8, end2: 8 } },
+  10: { noise: 0, mc: { play: 120, bid: 80, trump: 160, end4: 12, end2: 10 } },
 };
 
 /** Accepts saved values from older versions ('easy' / 'strong') and anything out of range. */
@@ -111,7 +111,7 @@ export function botPlay4(d: Deal4, seat: number, level: BotLevel = 4, rng: Rng =
   const legal = legalCards4(d, seat);
   if (blunders(level, rng)) return pick(legal, rng);
   const mc = LEVELS[level].mc;
-  if (mc) return strongPlay4(d, seat, rng, mc.play);
+  if (mc) return strongPlay4(d, seat, rng, mc.play, mc.end4);
   const c = d.contract!;
   const played = [...d.tricks.flatMap((t) => t.cards), ...d.trick].map((p) => p.card);
   return choosePlay({
@@ -156,7 +156,7 @@ export function botPlay2(d: Deal2, seat: number, level: BotLevel = 4, rng: Rng =
   const legal = legalCards2(d, seat);
   if (blunders(level, rng)) return pick(legal, rng);
   const mc = LEVELS[level].mc;
-  if (mc) return strongPlay2(d, seat, rng, mc.play);
+  if (mc) return strongPlay2(d, seat, rng, mc.play, mc.end2);
   const played = [...d.tricks.flatMap((t) => t.cards), ...d.trick].map((p) => p.card);
   return choosePlay({
     hand: d.hands[seat],

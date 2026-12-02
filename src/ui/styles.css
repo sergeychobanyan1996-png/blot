@@ -210,7 +210,7 @@ button {
   justify-items: center;
 }
 .table.four {
-  grid-template-columns: 1fr minmax(0, 1.4fr) 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr);
   grid-template-rows: 96px minmax(0, 1fr) 48px;
   grid-template-areas:
     '. top .'
@@ -583,6 +583,7 @@ button {
 .card.playable {
   cursor: pointer;
 }
+@media (hover: hover) and (pointer: fine) {
 .card.in-hand.playable:hover {
   transform: translateY(calc(var(--drop) - 20px)) rotate(var(--rot));
   z-index: 2;
@@ -590,6 +591,7 @@ button {
     inset 0 0 0 calc(var(--cw) * 0.03) #fff,
     0 0 0 2px var(--gold),
     0 10px 18px rgba(0, 0, 0, 0.45);
+}
 }
 .card.dimmed {
   filter: brightness(0.62) saturate(0.7);
@@ -659,6 +661,16 @@ button {
 }
 .backs.has-open {
   align-items: center;
+}
+/* Playable cards are a touch brighter; the others slightly muted (a hint, not a choice). */
+.card.in-hand.muted-card {
+  filter: brightness(0.86);
+}
+.card.in-hand.legal {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.9),
+    0 0 10px rgba(255, 255, 240, 0.35),
+    0 3px 8px rgba(0, 0, 0, 0.35);
 }
 .card.playable:focus-visible {
   outline: 2px solid var(--gold);
@@ -1042,7 +1054,7 @@ button {
     min-height: 0;
   }
   .table.four {
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr) minmax(0, 1fr);
     padding: 6px;
   }
   .board {
@@ -1075,6 +1087,19 @@ button {
   }
   .contract {
     margin-left: 0;
+    min-height: 1.7em;
+  }
+  /* Bids fit one row so the panel stays inside its slot. */
+  .bazar-panel {
+    padding: 8px;
+  }
+  .bazar-panel .strain-row {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  .bazar-panel .strain-btn {
+    padding: 6px 7px;
+    min-width: 0;
   }
 }
 

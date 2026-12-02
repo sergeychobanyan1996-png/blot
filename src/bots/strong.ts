@@ -9,7 +9,7 @@ import { type Deal4, legalCards4, order4, partnerOf4 } from '../engine/deal4';
 import { type Deal2, type TrumpAction, legalCards2, trumpOptions2 } from '../engine/deal2';
 import { type Rng, shuffle } from '../engine/rng';
 import { type DealTally, score2, score4 } from '../engine/scoring';
-import type { PlayedCard } from '../engine/tricks';
+import { type PlayedCard, winningIndex } from '../engine/tricks';
 import { handStrength } from './evaluate';
 import { inferVoids, sampleHands, without } from './knowledge';
 import { type SimDeal, cloneSim, playOut, simStep } from './sim';
@@ -19,6 +19,9 @@ export interface Samples {
   play: number;
   bid: number;
   trump: number;
+  /** Cards left (all hands) from which play is searched exactly, in 4- and 2-player deals; 0 = never. */
+  end4?: number;
+  end2?: number;
 }
 const STRAINS: Strain[] = ['S', 'H', 'D', 'C', 'NT'];
 
@@ -82,7 +85,7 @@ function knownCombos(
 
 // ---------------------------------------------------------------- 4 players: play
 
-export function strongPlay4(d: Deal4, seat: number, rng: Rng, samples: number): Card {
+export function strongPlay4(d: Deal4, seat: number, rng: Rng, samples: number, endgame = 0): Card {
   const legal = legalCards4(d, seat);
   if (legal.length === 1) return legal[0];
   const contract = d.contract!;
@@ -139,12 +142,44 @@ export function strongPlay4(d: Deal4, seat: number, rng: Rng, samples: number): 
     legal.forEach((card, i) => {
       const s = cloneSim(base);
       simStep(s, card);
-      playOut(s);
+      playOut(s, endgame ? { cards: endgame, side: teamOf4(seat) } : undefined);
       const me = teamOf4(seat);
       totals[i] += diff4(contract, s, comboRaw, blotRaw, me) + CARD_POINT_TIEBREAK * (s.cardRaw[me] - s.cardRaw[1 - me]);
     });
   }
-  return legal[argmax(totals)];
+  return keepPoints(legal, totals, samples, d.trick, seat, trump, strain, (s) => teamOf4(s) === teamOf4(seat), d.trick.length >= 2);
+}
+
+/** Below this many points per deal on average, the cheaper card is preferred (see `keepPoints`). */
+const KEEP_MARGIN = 3;
+
+/**
+ * A trick the other side surely takes (none of ours plays after us) gets no points it does not need:
+ * if the chosen card does not win it, play the cheapest card that also does not, unless that is
+ * clearly worse. This keeps sampling noise from throwing an ace or a ten under the other side's trick.
+ */
+function keepPoints(
+  legal: readonly Card[],
+  totals: readonly number[],
+  samples: number,
+  trick: readonly PlayedCard[],
+  seat: number,
+  trump: Suit | null,
+  strain: Strain,
+  ours: (s: number) => boolean,
+  noneOfOursAfter: boolean,
+): Card {
+  const i = argmax([...totals]);
+  if (!trick.length || !noneOfOursAfter) return legal[i];
+  const wins = (c: Card) => winningIndex([...trick, { seat, card: c }], trump) === trick.length;
+  if (ours(trick[winningIndex(trick, trump)].seat) || wins(legal[i])) return legal[i];
+  const value = (c: Card) => cardValue(c, strain) + (c.suit === trump ? 1 : 0);
+  let pick = i;
+  legal.forEach((c, j) => {
+    if (wins(c) || value(c) >= value(legal[pick])) return;
+    if ((totals[i] - totals[j]) / samples <= KEEP_MARGIN) pick = j;
+  });
+  return legal[pick];
 }
 
 function diff4(contract: Contract, s: SimDeal, comboRaw: number[], blotRaw: number[], side: number): number {
@@ -159,27 +194,47 @@ interface Layout {
   hands: Card[][];
 }
 
+const RAISE_HONOURS = ['J', '9', 'A'];
+
 /**
- * Seats that raised their partner's trump suit with their first word in the bazar, and the suit.
- * By convention such a raise shows a trump honour: the J or the 9.
+ * Raises of the partner's trump suit, by seat: the suit and how many times. By convention the
+ * first raise shows the J or the 9 of that suit, and each further raise one more of J, 9, A.
  */
-export function raisesWithHonour(b: BazarState): Map<number, Suit> {
-  const raised = new Map<number, Suit>();
-  const spoken = new Set<number>();
-  for (const { seat, action } of b.history) {
-    if (!spoken.has(seat) && action.type === 'bid' && action.bid.strain !== 'NT') {
-      const partnerBid = b.history.find(
-        (h) => h.seat === (seat + 2) % 4 && h.action.type === 'bid' && h.action.bid.strain === action.bid.strain,
-      );
-      // Only a bid the partner made before this one counts as a raise.
-      if (partnerBid && b.history.indexOf(partnerBid) < b.history.findIndex((h) => h.seat === seat && h.action === action)) {
-        raised.set(seat, action.bid.strain);
-      }
-    }
-    spoken.add(seat);
-  }
+export function partnerRaises(b: BazarState): Map<number, { suit: Suit; count: number }> {
+  const raised = new Map<number, { suit: Suit; count: number }>();
+  b.history.forEach(({ seat, action }, i) => {
+    if (action.type !== 'bid' || action.bid.strain === 'NT') return;
+    const suit = action.bid.strain;
+    // A raise: the partner bid this suit earlier, and the bid rises over the partner's standing one.
+    // The partner named the suit first (the one who named it is not raising).
+    const first = b.history.slice(0, i).find((h) => (h.seat === seat || h.seat === (seat + 2) % 4) && h.action.type === 'bid' && h.action.bid.strain === suit);
+    const partnerBid = first?.seat === (seat + 2) % 4;
+    const before = [...b.history.slice(0, i)].reverse().find((h) => h.action.type === 'bid');
+    if (!partnerBid || before?.seat !== (seat + 2) % 4) return;
+    const prev = raised.get(seat);
+    raised.set(seat, { suit, count: prev?.suit === suit ? prev.count + 1 : 1 });
+  });
   return raised;
 }
+
+/** Seats that raised their partner's suit (showing the J or the 9), and the suit. */
+export function raisesWithHonour(b: BazarState): Map<number, Suit> {
+  return new Map([...partnerRaises(b)].map(([s, r]) => [s, r.suit]));
+}
+
+/** Whether `hand` may raise its partner's `suit` once more under the J / 9 / A convention. */
+export function mayRaise(b: BazarState, seat: number, hand: readonly Card[], suit: Suit): boolean {
+  const done = partnerRaises(b).get(seat);
+  const count = done?.suit === suit ? done.count : 0;
+  const held = hand.filter((c) => c.suit === suit && RAISE_HONOURS.includes(c.rank));
+  const jackOrNine = held.some((c) => c.rank === 'J' || c.rank === '9');
+  return jackOrNine && held.length > count;
+}
+
+const holdsRaise = (hand: readonly Card[], suit: Suit, count: number): boolean => {
+  const held = hand.filter((c) => c.suit === suit && RAISE_HONOURS.includes(c.rank));
+  return held.some((c) => c.rank === 'J' || c.rank === '9') && held.length >= count;
+};
 
 /** Opponents' and partner's bids say something about their hands: reject layouts that contradict them. */
 export function bidsAccept(b: BazarState, seat: number) {
@@ -187,10 +242,10 @@ export function bidsAccept(b: BazarState, seat: number) {
   for (const h of b.history) {
     if (h.seat !== seat && h.action.type === 'bid') best.set(h.seat, h.action.bid);
   }
-  const honours = [...raisesWithHonour(b)].filter(([s]) => s !== seat);
+  const raises = [...partnerRaises(b)].filter(([s]) => s !== seat);
   return (hands: Card[][]) =>
-    [...best].every(([s, bid]) => handStrength(hands[s], bid.strain) + 25 >= Math.min(bid.level, 16) * 10 - 20) &&
-    honours.every(([s, suit]) => hands[s].some((c) => c.suit === suit && (c.rank === 'J' || c.rank === '9')));
+    [...best].every(([s, bid]) => raises.some(([r]) => r === s) || handStrength(hands[s], bid.strain) + 25 >= Math.min(bid.level, 16) * 10 - 20) &&
+    raises.every(([s, r]) => holdsRaise(hands[s], r.suit, r.count));
 }
 
 function sampleLayouts(b: BazarState, seat: number, hand: readonly Card[], rng: Rng, n: number): Layout[] {
@@ -271,15 +326,27 @@ export function strongBazar4(b: BazarState, seat: number, hand: readonly Card[],
   }
   if (b.phase === 'lastBidderOption' || o.minLevel === null || o.mustKaput) return { type: 'pass' };
 
+  // Partner holds the bid in a suit: bidding that suit again is a raise, which by convention shows
+  // the J or 9 (then the other one, then the A), one level at a time.
+  const named = (suit: Strain) =>
+    b.history.find((h) => (h.seat === seat || h.seat === (seat + 2) % 4) && h.action.type === 'bid' && h.action.bid.strain === suit)?.seat;
+  const raiseSuit = cur && cur.seat === (seat + 2) % 4 && cur.bid.strain !== 'NT' && named(cur.bid.strain) !== seat ? cur.bid.strain : null;
+  const canRaise = raiseSuit !== null && mayRaise(b, seat, hand, raiseSuit);
   let best: { ev: number; level: number; strain: Strain } | null = null;
   for (const strain of STRAINS) {
+    if (strain === raiseSuit && !canRaise) continue;
     const outs = outcomes(layouts, b.dealer, strain, me);
-    for (let level = o.minLevel; level <= Math.min(MAX_LEVEL, o.minLevel + 12); level++) {
+    const top = strain === raiseSuit ? o.minLevel : Math.min(MAX_LEVEL, o.minLevel + 12);
+    for (let level = o.minLevel; level <= top; level++) {
       const ev = contractEV(outs, contractOf(seat, { level, strain, kaput: false }), me);
       if (!best || ev > best.ev) best = { ev, level, strain };
     }
   }
   const threshold = !cur ? 0 : teamOf4(cur.seat) === me ? standingEV + 4 : standingEV;
+  // A raise also tells the partner about the J / 9 / A, so it is made unless it clearly costs.
+  if (best && best.strain === raiseSuit && best.ev > standingEV - 2) {
+    return { type: 'bid', bid: { level: best.level, strain: best.strain, kaput: false } };
+  }
   if (!best || best.ev <= threshold) return { type: 'pass' };
   return { type: 'bid', bid: { level: best.level, strain: best.strain, kaput: false } };
 }
@@ -331,7 +398,7 @@ export function strongTrump2(d: Deal2, seat: number, rng: Rng, samples: number):
   return o.take ? { type: 'take' } : { type: 'name', ...options[i] };
 }
 
-export function strongPlay2(d: Deal2, seat: number, rng: Rng, samples: number): Card {
+export function strongPlay2(d: Deal2, seat: number, rng: Rng, samples: number, endgame = 0): Card {
   const legal = legalCards2(d, seat);
   if (legal.length === 1) return legal[0];
   const opp = 1 - seat;
@@ -384,10 +451,10 @@ export function strongPlay2(d: Deal2, seat: number, rng: Rng, samples: number): 
     legal.forEach((card, i) => {
       const s = cloneSim(base);
       simStep(s, card);
-      playOut(s);
+      playOut(s, endgame ? { cards: endgame, side: seat } : undefined);
       const p = score2(d.taker!, { cardRaw: s.cardRaw, tricksWon: s.tricksWon, comboRaw, blotRaw }).points;
       totals[i] += p[seat] - p[opp] + CARD_POINT_TIEBREAK * (s.cardRaw[seat] - s.cardRaw[opp]);
     });
   }
-  return legal[argmax(totals)];
+  return keepPoints(legal, totals, samples, d.trick, seat, trumpOf(strain), strain, (s) => s === seat, true);
 }

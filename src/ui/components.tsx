@@ -241,8 +241,8 @@ export function openTitle(decl: Declarations | null, seat: number, t: Strings): 
 }
 
 /**
- * The player's hand as a fan; cards are dealt in with a short stagger. No card is marked
- * as playable: a card that may not be played just shakes and says so.
+ * The player's hand as a fan; cards are dealt in with a short stagger. Playable cards are a touch
+ * brighter; a card that may not be played shakes and says so.
  */
 export function HandView({
   hand,
@@ -289,7 +289,7 @@ export function HandView({
             card={c}
             playable={active}
             onClick={() => (ok ? onPlay(c) : refuse(key))}
-            className={`in-hand ${refused?.key === key ? 'refused' : ''}`}
+            className={`in-hand ${active ? (ok ? 'legal' : 'muted-card') : ''} ${refused?.key === key ? 'refused' : ''}`}
             style={style}
           />
         );
